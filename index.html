@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="initial-scale=1,user-scalable=no,maximum-scale=1,width=device-width">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+
+    <!-- OpenLayers & QGIS2Web CSS -->
+    <link rel="stylesheet" href="./resources/ol.css">
+    <link rel="stylesheet" href="./resources/ol-layerswitcher.css">
+    <link rel="stylesheet" href="./resources/qgis2web.css">
+    <link rel="stylesheet" href="resources/fontawesome-all.min.css">
+    <link rel="stylesheet" href="resources/photon-geocoder-autocomplete.min.css">
+
+    <style>
+      html, body, #map {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        background: #ffffff;
+      }
+      .ol-control > * {
+        background: #f8f8f8 !important;
+        color: #444 !important;
+        border-radius: 0 !important;
+      }
+      .ol-control > *:hover,
+      .ol-control > *:focus {
+        background: rgba(248,248,248,0.7) !important;
+      }
+    </style>
+
+    <title>Peta Persebaran BM Politeknik PU</title>
+  </head>
+  <body>
+    <div id="map">
+      <div id="popup" class="ol-popup">
+        <a href="#" id="popup-closer" class="ol-popup-closer"></a>
+        <div id="popup-content"></div>
+      </div>
+    </div>
+
+    <!-- QGIS2Web & OpenLayers JS -->
+    <script src="resources/qgis2web_expressions.js"></script>
+    <script src="./resources/functions.js"></script>
+    <script src="./resources/ol.js"></script>
+    <script src="./resources/ol-layerswitcher.js"></script>
+    <script src="resources/photon-geocoder-autocomplete.min.js"></script>
+    <script src="./resources/Autolinker.min.js"></script>
+
+    <!-- Layer & Style dari QGIS2Web -->
+    <script src="layers/PERSEBARANBMKAMPUSTEMBALANG_1.js"></script>
+    <script src="styles/PERSEBARANBMKAMPUSTEMBALANG_1_style.js"></script>
+    <script src="./layers/layers.js"></script>
+    <script src="./resources/qgis2web.js"></script>
+
+    <script>
+      // === Inisialisasi Map (dari qgis2web.js) ===
+      var map = qgis2webMap(); 
+
+      // === 1. Geolocation ===
+      var geolocation = new ol.Geolocation({
+        projection: map.getView().getProjection(),
+        trackingOptions: { enableHighAccuracy: true }
+      });
+      geolocation.setTracking(true);
+
+      // === 2. Layer posisi pengguna ===
+      var userPositionLayer = new ol.layer.Vector({
+        source: new ol.source.Vector(),
+        style: new ol.style.Style({
+          image: new ol.style.Circle({
+            radius: 6,
+            fill: new ol.style.Fill({ color: 'rgba(0,123,255,0.7)' }),
+            stroke: new ol.style.Stroke({ color: '#fff', width: 2 })
+          })
+        })
+      });
+      map.addLayer(userPositionLayer);
+
+      // === 2a. Layer buffer 2 km ===
+      var bufferLayer = new ol.layer.Vector({
+        source: new ol.source.Vector(),
+        style: new ol.style.Style({
+          stroke: new ol.style.Stroke({ color: 'rgba(0,123,255,0.8)', width: 2 }),
+          fill: new ol.style.Fill({ color: 'rgba(0,123,255,0.2)' })
+        })
+      });
+      map.addLayer(bufferLayer);
+
+      // === 3. Layer rute ===
+      var routeLayer = new ol.layer.Vector({
+        source: new ol.source.Vector(),
+        style: new ol.style.Style({
+          stroke: new ol.style.Stroke({ color: '#ff0000', width: 4 })
+        })
+      });
+      map.addLayer(routeLayer);
+      routeLayer.setZIndex(999);
+
+      // === 4. Update posisi pengguna & buffer ===
+      geolocation.on('change:position', function() {
+        var coords = geolocation.getPosition();
+        if (!coords) return;
+        // Update titik
+        userPositionLayer.getSource().clear();
+        userPositionLayer.getSource().addFeature(
+          new ol.Feature(new ol.geom.Point(coords))
+        );
+        // Update buffer 2000 m
+        bufferLayer.getSource().clear();
+        bufferLayer.getSource().addFeature(
+          new ol.Feature(new ol.geom.Circle(coords, 2000))
+        );
+      });
+
+      // === 5. Fungsi routing via OSRM ===
+      function drawRoute(destMapCoord) {
+        var srcMapCoord = geolocation.getPosition();
+        if (!srcMapCoord) {
+          return alert('Belum mendapat posisi pengguna. Izinkan akses lokasi dan muat ulang halaman.');
+        }
+        var srcLonLat  = ol.proj.toLonLat(srcMapCoord);
+        var destLonLat = ol.proj.toLonLat(destMapCoord);
+        var osrmUrl = 'https://router.project-osrm.org/route/v1/driving/'
+          + srcLonLat[0] + ',' + srcLonLat[1] + ';'
+          + destLonLat[0] + ',' + destLonLat[1]
+          + '?overview=full&geometries=geojson';
+
+        fetch(osrmUrl)
+          .then(function(res) {
+            if (!res.ok) throw new Error('HTTP status ' + res.status);
+            return res.json();
+          })
+          .then(function(json) {
+            if (!json.routes || !json.routes.length) throw new Error('Rute tidak ditemukan');
+            var feature = new ol.format.GeoJSON().readFeature(json.routes[0].geometry, {
+              dataProjection: 'EPSG:4326',
+              featureProjection: map.getView().getProjection()
+            });
+            routeLayer.getSource().clear();
+            routeLayer.getSource().addFeature(feature);
+            map.getView().fit(routeLayer.getSource().getExtent(), {
+              padding: [50, 50, 50, 50], maxZoom: 17
+            });
+          })
+          .catch(function(err) {
+            console.error(err);
+            alert(err.message);
+          });
+      }
+
+      // === 6. Event klik untuk menggambar rute ===
+      map.on('singleclick', function(evt) {
+        map.forEachFeatureAtPixel(evt.pixel, function(ft) {
+          if (ft.getGeometry().getType() === 'Point') {
+            drawRoute(ft.getGeometry().getCoordinates());
+            return true;
+          }
+        });
+      });
+    </script>
+  </body>
+</html>
